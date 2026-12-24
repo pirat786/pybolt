@@ -1,0 +1,13 @@
+[package]
+name = "pybolt-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pybolt-stub"
+path = "src/main.rs"
+
+[dependencies]
+pybolt-core = { path = "../core" }
+libloading = "0.8"

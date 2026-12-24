@@ -1,0 +1,28 @@
+[app]
+name = "BenchDemo"
+entry = "bench_demo.py"
+output = "../dist/bench/BenchDemo_pybolt.exe"
+windowed = true
+version = "1.0.0.0"
+crash_log = true
+persist_cache = true
+
+[build]
+zstd_level = 6
+tree_shake = true
+site_packages = true
+stdlib_zip = true
+pyc = true
+excludes = [
+    "tests",
+    "pytest",
+    "tkinter",
+    "matplotlib",
+    "pandas",
+    "scipy",
+    "setuptools",
+    "pip",
+    "wheel",
+    "PySide6",
+    "PyQt5",
+]

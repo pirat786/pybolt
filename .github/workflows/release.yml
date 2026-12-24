@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+            archive: zip
+          - os: ubuntu-latest
+            target: linux-x86_64
+            archive: tar.gz
+          - os: macos-latest
+            target: macos-aarch64
+            archive: tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-rel | Out-Null
+          Copy-Item target/release/pybolt.exe dist-rel/
+          Copy-Item target/release/pybolt-stub.exe dist-rel/
+          Compress-Archive -Path dist-rel/* -DestinationPath "pybolt-${{ matrix.target }}.zip"
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir -p dist-rel
+          cp target/release/pybolt target/release/pybolt-stub dist-rel/
+          tar -czf "pybolt-${{ matrix.target }}.tar.gz" -C dist-rel pybolt pybolt-stub
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pybolt-${{ matrix.target }}
+          path: pybolt-${{ matrix.target }}.${{ matrix.archive }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*

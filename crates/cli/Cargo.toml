@@ -1,0 +1,23 @@
+[package]
+name = "pybolt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pybolt"
+path = "src/main.rs"
+
+[dependencies]
+pybolt-core = { path = "../core" }
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+walkdir = "2"
+zstd = { version = "0.13", features = ["zstdmt"] }
+blake3 = "1"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+serde_json = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+getrandom = "0.2"
