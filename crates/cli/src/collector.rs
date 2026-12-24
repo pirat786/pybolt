@@ -291,9 +291,22 @@ pub fn collect_app_files(
         ));
     }
 
-    let app_root = entry_abs
+    let entry_parent = entry_abs
         .parent()
         .context("Entry script has no parent directory")?;
+
+    let is_src_pkg = entry_parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("src"))
+        && entry_parent.join("__init__.py").is_file()
+        && entry_parent.parent().is_some();
+
+    let (app_root, entry_rel) = if is_src_pkg {
+        (entry_parent.parent().unwrap(), format!("src/{entry_name}"))
+    } else {
+        (entry_parent, entry_name)
+    };
 
     let out_dir_canon = output_path
         .parent()
@@ -308,7 +321,24 @@ pub fn collect_app_files(
     let walker = WalkDir::new(app_root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !should_skip_app_entry(e, extra_excludes));
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if should_skip_app_entry(e, extra_excludes) {
+                return false;
+            }
+            // Skip top-level build/output artifact folders unless they are real Python packages.
+            if e.depth() == 1 && e.file_type().is_dir() {
+                let dname = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(dname.as_str(), "dist" | "dist_pybolt" | "build")
+                    && !e.path().join("__init__.py").is_file()
+                {
+                    return false;
+                }
+            }
+            true
+        });
 
     for item in walker {
         let entry = item?;
@@ -338,7 +368,7 @@ pub fn collect_app_files(
         });
     }
 
-    Ok((entry_name, files))
+    Ok((entry_rel, files))
 }
 
 fn push_tree_filtered(
@@ -637,10 +667,43 @@ pub fn collect_runtime_files(opts: &RuntimeCollectOptions<'_>) -> Result<Collect
                         continue;
                     }
                 }
+                let entry_path = entry.path();
+                if let Some(allowed_subs) = opts
+                    .plan
+                    .and_then(|shake| shake.subpackage_allowlist.get(&name))
+                {
+                    if entry_path.is_dir() {
+                        for sub_entry in fs::read_dir(&entry_path)?.flatten() {
+                            let sp = sub_entry.path();
+                            let sname = sub_entry.file_name().to_string_lossy().to_string();
+                            if sp.is_dir()
+                                && sp.join("__init__.py").is_file()
+                                && !allowed_subs.contains(&sname)
+                            {
+                                let rel_sub = format!("{sp_archive_prefix}/{name}/{sname}");
+                                if !opts
+                                    .keep_paths
+                                    .iter()
+                                    .any(|pat| glob_match_ci(pat, &rel_sub))
+                                {
+                                    continue;
+                                }
+                            }
+                            push_tree_filtered(
+                                opts.site_packages_dir,
+                                &sp_archive_prefix,
+                                &sp,
+                                opts,
+                                &mut files,
+                            )?;
+                        }
+                        continue;
+                    }
+                }
                 push_tree_filtered(
                     opts.site_packages_dir,
                     &sp_archive_prefix,
-                    &entry.path(),
+                    &entry_path,
                     opts,
                     &mut files,
                 )?;
@@ -737,11 +800,24 @@ pub fn prune_unused_qt_files(
         "plugins/tls/",
     ];
 
-    for (framework, direct_mods) in &plan.qt_modules {
+    for (framework, direct_mods) in &plan.direct_submods {
         if direct_mods.is_empty() {
             continue;
         }
         let fw_needle = format!("/{}/", framework.to_ascii_lowercase());
+        let has_qt_dlls = packed_files.iter().any(|pf| {
+            let ap_low = pf.archive_path.to_ascii_lowercase();
+            if !ap_low.contains(&fw_needle) {
+                return false;
+            }
+            Path::new(&ap_low)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|fname| fname.starts_with("qt6") && fname.ends_with(".dll"))
+        });
+        if !has_qt_dlls {
+            continue;
+        }
         let mut fw_bins: HashMap<String, PathBuf> = HashMap::new();
         let mut queue: VecDeque<String> = VecDeque::new();
         let mut kept_bins: HashSet<String> = HashSet::new();
@@ -881,7 +957,12 @@ pub fn prune_unused_qt_files(
                 || (!has_designer && ap_low.contains("/plugins/designer/"))
                 || (!has_pos && ap_low.contains("/plugins/position/"))
                 || (!has_sensors && ap_low.contains("/plugins/sensors/"))
-                || (!has_webengine && ap_low.contains("/plugins/webview/"))
+                || (!has_webengine
+                    && (ap_low.contains("/plugins/webview/") || ap_low.contains("/resources/")))
+                || ap_low.contains("/typesystems/")
+                || ap_low.contains("/metatypes/")
+                || ap_low.contains("/glue/")
+                || ap_low.contains("/include/")
                 || (!has_print && ap_low.contains("/plugins/printsupport/"))
                 || (!has_tts && ap_low.contains("/plugins/texttospeech/"))
                 || (!has_canbus && ap_low.contains("/plugins/canbus/"))

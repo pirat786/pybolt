@@ -25,31 +25,16 @@ if app_root not in sys.path:
 src_dir = os.path.join(app_root, "src")
 if os.path.isdir(src_dir) and src_dir not in sys.path:
     sys.path.insert(1, src_dir)
+app_parent = os.path.dirname(app_root)
+has_parent_pkg = (
+    os.path.basename(app_root).lower() == "src"
+    or os.path.isfile(os.path.join(app_root, "__init__.py"))
+)
+if has_parent_pkg and app_parent and app_parent not in sys.path:
+    sys.path.insert(0, app_parent)
 
-# Core stdlib modules required by CPython itself and common dynamic imports.
-core_stdlib = {
-    "abc", "codecs", "collections", "copyreg", "encodings", "enum", "errno",
-    "functools", "genericpath", "heapq", "io", "itertools", "keyword",
-    "linecache", "locale", "ntpath", "operator", "os", "posixpath", "re",
-    "reprlib", "site", "sre_compile", "sre_constants", "sre_parse", "stat",
-    "string", "threading", "token", "tokenize", "traceback", "types", "typing",
-    "warnings", "weakref", "zipimport", "importlib", "_collections_abc",
-    "_sitebuiltins", "_weakrefset", "contextlib", "signal", "json", "struct",
-    "dataclasses", "pathlib", "subprocess", "tempfile", "shutil", "glob",
-    "fnmatch", "logging", "platform", "ctypes", "hashlib", "base64", "zlib",
-    "bz2", "lzma", "gzip", "tarfile", "zipfile", "datetime", "time", "math",
-    "random", "urllib", "http", "email", "socket", "ssl", "select", "selectors",
-    "queue", "copy", "pickle", "textwrap", "ast", "inspect", "bisect", "array",
-    "binascii", "decimal", "fractions", "numbers", "unicodedata", "stringprep",
-    "codecs", "utf_8", "latin_1", "cp1251", "cp1252", "mbcs", "ascii",
-    "pkgutil", "mimetypes", "colorsys", "shlex", "csv", "xml", "html",
-    "configparser", "uuid", "pprint", "atexit", "concurrent", "multiprocessing",
-    "difflib", "calendar", "getpass", "ipaddress", "hmac", "secrets", "argparse",
-    "__future__", "sysconfig", "_sysconfigdata", "weakref", "contextvars",
-    "asyncio", "decimal", "gc", "builtins", "marshal", "runpy", "codecs",
-}
-
-qt_modules = {"PyQt6": set(), "PySide6": set()}
+# Seed with modules actually loaded by CPython at startup (plus boot/encoding essentials).
+core_stdlib = {m.split(".")[0] for m in sys.modules} | {"encodings", "runpy", "zipimport"}
 
 def _is_type_checking_guard(test):
     if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
@@ -70,7 +55,7 @@ def _is_optional_import_try(node):
                     return True
     return False
 
-def _visit_stmt_list(stmts, found, skip_optional, top_level_only=False):
+def _visit_stmt_list(stmts, found, skip_optional, top_level_only=False, submod_sink=None):
     for node in stmts:
         if top_level_only and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
@@ -78,49 +63,54 @@ def _visit_stmt_list(stmts, found, skip_optional, top_level_only=False):
             for alias in node.names:
                 parts = alias.name.split(".")
                 found.add(parts[0])
-                if parts[0] in qt_modules and len(parts) > 1:
-                    qt_modules[parts[0]].add(parts[1])
+                if submod_sink is not None and len(parts) > 1:
+                    submod_sink.setdefault(parts[0], set()).add(parts[1])
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 parts = node.module.split(".")
                 found.add(parts[0])
-                if parts[0] in qt_modules:
+                if submod_sink is not None:
                     if len(parts) > 1:
-                        qt_modules[parts[0]].add(parts[1])
+                        submod_sink.setdefault(parts[0], set()).add(parts[1])
                     else:
                         for alias in node.names:
                             if alias.name != "*":
-                                qt_modules[parts[0]].add(alias.name.split(".")[0])
+                                submod_sink.setdefault(parts[0], set()).add(alias.name.split(".")[0])
         elif isinstance(node, ast.If):
             if _is_type_checking_guard(node.test):
-                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only)
+                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only, submod_sink)
             else:
-                _visit_stmt_list(node.body, found, skip_optional, top_level_only)
-                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only)
+                _visit_stmt_list(node.body, found, skip_optional, top_level_only, submod_sink)
+                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only, submod_sink)
         elif isinstance(node, ast.Try):
             if skip_optional and _is_optional_import_try(node):
-                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only)
-                _visit_stmt_list(node.finalbody, found, skip_optional, top_level_only)
+                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only, submod_sink)
+                _visit_stmt_list(node.finalbody, found, skip_optional, top_level_only, submod_sink)
             else:
-                _visit_stmt_list(node.body, found, skip_optional, top_level_only)
+                _visit_stmt_list(node.body, found, skip_optional, top_level_only, submod_sink)
                 for h in node.handlers:
-                    _visit_stmt_list(h.body, found, skip_optional, top_level_only)
-                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only)
-                _visit_stmt_list(node.finalbody, found, skip_optional, top_level_only)
+                    _visit_stmt_list(h.body, found, skip_optional, top_level_only, submod_sink)
+                _visit_stmt_list(node.orelse, found, skip_optional, top_level_only, submod_sink)
+                _visit_stmt_list(node.finalbody, found, skip_optional, top_level_only, submod_sink)
         else:
             for attr in ("body", "orelse", "finalbody"):
                 sub = getattr(node, attr, None)
                 if isinstance(sub, list):
-                    _visit_stmt_list(sub, found, skip_optional, top_level_only)
+                    _visit_stmt_list(sub, found, skip_optional, top_level_only, submod_sink)
 
-def extract_imports(py_path, skip_optional=False, top_level_only=False):
+def extract_imports(py_path, skip_optional=False, top_level_only=False, submod_sink=None):
     found = set()
     try:
         with open(py_path, "rb") as f:
             tree = ast.parse(f.read(), filename=py_path)
     except Exception:
         return found
-    _visit_stmt_list(tree.body, found, skip_optional, top_level_only)
+    _visit_stmt_list(tree.body, found, skip_optional, top_level_only, submod_sink)
+    if submod_sink is not None and found:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                if node.value.id in found:
+                    submod_sink.setdefault(node.value.id, set()).add(node.attr)
     return found
 
 import re as _re
@@ -192,10 +182,17 @@ def _required_modules_for_pkg(mod_name):
     return deps
 
 # Trace starting from the entry script (avoids pulling Docs/, scripts/, benchmark.py, etc.).
+direct_submods = {}
 roots = set(core_stdlib)
-roots.update(m.split(".")[0] for m in hidden if m)
+for m in hidden:
+    if not m:
+        continue
+    parts = m.split(".")
+    roots.add(parts[0])
+    if len(parts) > 1:
+        direct_submods.setdefault(parts[0], set()).add(parts[1])
 if os.path.isfile(entry):
-    roots.update(extract_imports(entry, skip_optional=False))
+    roots.update(extract_imports(entry, skip_optional=False, submod_sink=direct_submods))
 
 base_prefix = os.path.normcase(os.path.abspath(sys.base_prefix))
 import sysconfig
@@ -204,6 +201,9 @@ lib_dir = os.path.normcase(lib_dir_raw)
 site_packages_dir = sysconfig.get_paths().get("purelib", os.path.join(sys.prefix, "Lib", "site-packages"))
 site_packages_norm = os.path.normcase(os.path.abspath(site_packages_dir))
 app_root_norm = os.path.normcase(app_root)
+local_roots = [app_root_norm]
+if has_parent_pkg and app_parent:
+    local_roots.append(os.path.normcase(app_parent))
 
 stdlib_items = set()
 site_packages_items = set()
@@ -219,7 +219,7 @@ def _walk_local_dir(pkg_dir):
         r_dirs[:] = [d for d in r_dirs if d not in ("__pycache__", "tests", "test")]
         for rf in r_files:
             if rf.endswith(".py"):
-                for dep in extract_imports(os.path.join(r_dir, rf), skip_optional=False):
+                for dep in extract_imports(os.path.join(r_dir, rf), skip_optional=False, submod_sink=direct_submods):
                     if dep not in visited:
                         queue.append(dep)
 
@@ -239,7 +239,8 @@ while queue:
         locs = getattr(spec, "submodule_search_locations", None) or []
         for loc in locs:
             loc_abs = os.path.abspath(loc)
-            if os.path.normcase(loc_abs).startswith(app_root_norm + os.sep):
+            loc_nc = os.path.normcase(loc_abs)
+            if any(loc_nc.startswith(lr + os.sep) for lr in local_roots):
                 _walk_local_dir(loc_abs)
         continue
     if spec.origin in ("built-in", "frozen"):
@@ -247,11 +248,11 @@ while queue:
     origin_abs = os.path.abspath(spec.origin)
     origin_nc = os.path.normcase(origin_abs)
     # Local project module/package: trace its imports without walking unrelated repo folders.
-    if origin_nc.startswith(app_root_norm + os.sep):
+    if any(origin_nc.startswith(lr + os.sep) for lr in local_roots):
         if os.path.basename(origin_abs) == "__init__.py":
             _walk_local_dir(os.path.dirname(origin_abs))
         elif origin_abs.endswith(".py") and os.path.isfile(origin_abs):
-            for dep in extract_imports(origin_abs, skip_optional=False):
+            for dep in extract_imports(origin_abs, skip_optional=False, submod_sink=direct_submods):
                 if dep not in visited:
                     queue.append(dep)
         continue
@@ -341,10 +342,97 @@ if os.path.isdir(sp_root):
             if os.path.splitext(low)[0] not in excludes_lower:
                 site_packages_items.add(entry_name)
 
+def _extract_pkg_subdeps(pkg_name, py_path, all_subpkgs, cur_rel_parts):
+    found = set()
+    try:
+        with open(py_path, "rb") as f:
+            tree = ast.parse(f.read(), filename=py_path)
+    except Exception:
+        return found
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] == pkg_name and len(parts) > 1 and parts[1] in all_subpkgs:
+                    found.add(parts[1])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                parts = node.module.split(".")
+                if parts[0] == pkg_name:
+                    if len(parts) > 1 and parts[1] in all_subpkgs:
+                        found.add(parts[1])
+                    elif len(parts) == 1:
+                        for alias in node.names:
+                            if alias.name in all_subpkgs:
+                                found.add(alias.name)
+            elif node.level > 0:
+                # Resolve relative import up `node.level - 1` directories inside pkg_name.
+                up = node.level - 1
+                if up >= len(cur_rel_parts):
+                    # Reached pkg_name root
+                    if node.module:
+                        top_sub = node.module.split(".")[0]
+                        if top_sub in all_subpkgs:
+                            found.add(top_sub)
+                    else:
+                        for alias in node.names:
+                            if alias.name in all_subpkgs:
+                                found.add(alias.name)
+    return found
+
+subpackage_allowlist = {}
+if os.path.isdir(sp_root):
+    for pkg in list(site_packages_items):
+        if pkg.endswith((".dist-info", ".libs")):
+            continue
+        pkg_dir = os.path.join(sp_root, pkg)
+        if not os.path.isdir(pkg_dir):
+            continue
+        wanted = direct_submods.get(pkg)
+        if not wanted:
+            continue
+        all_subpkgs = {
+            d for d in os.listdir(pkg_dir)
+            if os.path.isdir(os.path.join(pkg_dir, d))
+            and os.path.isfile(os.path.join(pkg_dir, d, "__init__.py"))
+        }
+        non_internal = [d for d in all_subpkgs if not d.startswith("_")]
+        if len(non_internal) < 8:
+            continue
+        seeded = (wanted & all_subpkgs)
+        if not seeded:
+            continue
+        kept_subs = set(seeded) | {d for d in all_subpkgs if d.startswith("_")}
+        init_py = os.path.join(pkg_dir, "__init__.py")
+        if os.path.isfile(init_py):
+            kept_subs |= _extract_pkg_subdeps(pkg, init_py, all_subpkgs, [])
+        sub_q = list(kept_subs)
+        seen_subs = set()
+        while sub_q:
+            sub = sub_q.pop()
+            if sub in seen_subs or sub not in all_subpkgs:
+                continue
+            seen_subs.add(sub)
+            sub_dir = os.path.join(pkg_dir, sub)
+            for r_dir, r_dirs, r_files in os.walk(sub_dir):
+                r_dirs[:] = [d for d in r_dirs if d not in ("__pycache__", "tests", "test")]
+                rel_dir = os.path.relpath(r_dir, pkg_dir)
+                rel_parts = [] if rel_dir == "." else rel_dir.split(os.sep)
+                for rf in r_files:
+                    if rf.endswith(".py"):
+                        deps = _extract_pkg_subdeps(pkg, os.path.join(r_dir, rf), all_subpkgs, rel_parts)
+                        for dep in deps:
+                            if dep not in kept_subs:
+                                kept_subs.add(dep)
+                                sub_q.append(dep)
+        if 0 < len(kept_subs) < len(all_subpkgs):
+            subpackage_allowlist[pkg] = sorted(kept_subs)
+
 print(json.dumps({
     "stdlib": sorted(stdlib_items),
     "site_packages": sorted(site_packages_items),
-    "qt_modules": {k: sorted(v) for k, v in qt_modules.items() if v},
+    "direct_submods": {k: sorted(v) for k, v in direct_submods.items() if v},
+    "subpackage_allowlist": subpackage_allowlist,
 }))
 "#;
 
@@ -353,13 +441,16 @@ struct TraceResult {
     stdlib: Vec<String>,
     site_packages: Vec<String>,
     #[serde(default)]
-    qt_modules: HashMap<String, Vec<String>>,
+    direct_submods: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    subpackage_allowlist: HashMap<String, Vec<String>>,
 }
 
 pub struct TreeShakePlan {
     pub stdlib_entries: HashSet<String>,
     pub site_packages_entries: HashSet<String>,
-    pub qt_modules: HashMap<String, HashSet<String>>,
+    pub direct_submods: HashMap<String, HashSet<String>>,
+    pub subpackage_allowlist: HashMap<String, HashSet<String>>,
 }
 
 pub fn trace_imports(
@@ -404,8 +495,13 @@ pub fn trace_imports(
     Ok(TreeShakePlan {
         stdlib_entries: parsed.stdlib.into_iter().collect(),
         site_packages_entries: parsed.site_packages.into_iter().collect(),
-        qt_modules: parsed
-            .qt_modules
+        direct_submods: parsed
+            .direct_submods
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter().collect()))
+            .collect(),
+        subpackage_allowlist: parsed
+            .subpackage_allowlist
             .into_iter()
             .map(|(k, v)| (k, v.into_iter().collect()))
             .collect(),
