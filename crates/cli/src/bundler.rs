@@ -182,7 +182,7 @@ fn prune_build_cache(cache_dir: &Path, keep: usize) {
             Some((modified, p))
         })
         .collect();
-    zst_files.sort_by(|a, b| b.0.cmp(&a.0));
+    zst_files.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in zst_files.into_iter().skip(keep) {
         let _ = fs::remove_file(path);
     }

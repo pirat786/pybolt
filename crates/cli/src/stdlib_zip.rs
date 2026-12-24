@@ -204,7 +204,7 @@ fn prune_zip_cache(dir: &Path, keep: usize) {
             Some((modified, p))
         })
         .collect();
-    zips.sort_by(|a, b| b.0.cmp(&a.0));
+    zips.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in zips.into_iter().skip(keep) {
         let _ = fs::remove_file(path);
     }

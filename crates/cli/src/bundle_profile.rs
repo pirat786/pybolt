@@ -85,7 +85,7 @@ pub fn print_bundle_profile(entries: &[ProfileEntry<'_>], stdlib_zip: bool, pyc:
         .into_iter()
         .map(|(k, (c, b))| (k, c, b))
         .collect();
-    groups.sort_by(|a, b| b.2.cmp(&a.2));
+    groups.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     println!("--- Bundle Profile: Top 10 Folders / Packages ---");
     for (g, c, b) in groups.iter().take(10) {
@@ -96,7 +96,7 @@ pub fn print_bundle_profile(entries: &[ProfileEntry<'_>], stdlib_zip: bool, pyc:
         .into_iter()
         .map(|(k, (c, b))| (k, c, b))
         .collect();
-    exts.sort_by(|a, b| b.2.cmp(&a.2));
+    exts.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     println!("--- Bundle Profile: Top 8 Extensions ---");
     for (e, c, b) in exts.iter().take(8) {
@@ -104,7 +104,7 @@ pub fn print_bundle_profile(entries: &[ProfileEntry<'_>], stdlib_zip: bool, pyc:
     }
 
     let mut by_size: Vec<(&str, u64)> = entries.iter().map(|f| (f.archive_path, f.size)).collect();
-    by_size.sort_by(|a, b| b.1.cmp(&a.1));
+    by_size.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     println!("--- Bundle Profile: Top 15 Largest Files ---");
     for (path, size) in by_size.iter().take(15) {

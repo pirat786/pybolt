@@ -693,7 +693,7 @@ fn main() -> Result<()> {
                                 .unwrap_or(0);
                             entries.push((ts, path));
                         }
-                        entries.sort_by(|a, b| b.0.cmp(&a.0));
+                        entries.sort_by_key(|a| std::cmp::Reverse(a.0));
                         for (_, path) in entries.into_iter().skip(keep) {
                             if fs::remove_dir_all(&path).is_ok() {
                                 removed += 1;
